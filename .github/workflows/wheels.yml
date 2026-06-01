@@ -1,0 +1,86 @@
+name: wheels
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  # Don't cancel a release run mid-publish, but for branch pushes and
+  # PRs the latest commit should win — old runs just block the queue.
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+jobs:
+  sdist:
+    name: build sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.13"
+          cache-suffix: wheels-sdist
+
+      - name: Build sdist
+        run: uv build --sdist
+
+      - name: Test sdist round-trip
+        run: |
+          uv venv test-env
+          uv pip install --python test-env/bin/python --no-cache dist/*.tar.gz pytest
+          test-env/bin/pytest -o addopts=
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          compression-level: 0
+
+  # Build wheels for all platforms
+  wheels:
+    name: build wheels on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # We don't need the complex discovery for a pure-python stub,
+        # but keeping the multi-OS build pattern for future-proofing.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v8.1.0
+
+      - name: Build wheels
+        run: uv build --wheel
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/*.whl
+          compression-level: 0
+
+  to-pypi:
+    name: publish to PyPI
+    needs: [sdist, wheels]
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/mu3
+    permissions:
+      id-token: write   # required for OIDC trusted publishing
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: "{wheels-*,sdist}"
+          merge-multiple: true
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
